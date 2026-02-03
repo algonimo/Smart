@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin Dashboard - Smart Attendance</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="/css/style.css">
+    <!-- QR Code Lib for Frontend -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+</head>
+
+<body>
+    <nav class="navbar navbar-expand-lg glass-card px-3">
+        <div class="container-fluid">
+            <span class="navbar-brand nav-brand">Admin Dashboard</span>
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+                <span class="navbar-toggler-icon"></span>
+            </button>
+            <div class="collapse navbar-collapse justify-content-end" id="navbarNav">
+                <ul class="navbar-nav align-items-center">
+                    <li class="nav-item">
+                        <a class="nav-link text-light me-3" href="/profile">Profile</a>
+                    </li>
+                    <li class="nav-item">
+                        <button class="btn btn-outline-light btn-sm" id="logoutBtn">Logout</button>
+                    </li>
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container mt-4 fade-in">
+        <div class="row g-4">
+            <!-- Generate QR Section -->
+            <div class="col-lg-5 col-md-12">
+                <div class="glass-card p-4 h-100">
+                    <h3 class="mb-4 text-light">Create Attendance Session</h3>
+                    <form id="generateQrForm">
+                        <div class="mb-3">
+                            <label class="form-label text-secondary small text-uppercase fw-bold">Class / Subject
+                                ID</label>
+                            <input type="text" class="form-control glass-input" id="classId" placeholder="e.g. CSE101"
+                                required>
+                        </div>
+                        <div class="mb-4">
+                            <label class="form-label text-secondary small text-uppercase fw-bold">Valid Duration
+                                (Minutes)</label>
+                            <select class="form-select glass-input" id="duration"
+                                style="background-color: rgba(15, 23, 42, 0.6); color: white;">
+                                <option value="10">10 Minutes</option>
+                                <option value="30" selected>30 Minutes</option>
+                                <option value="45">45 Minutes</option>
+                                <option value="60">60 Minutes</option>
+                            </select>
+                        </div>
+                        <button type="submit" class="btn btn-antigravity w-100">
+                            Generate QR Code
+                        </button>
+                    </form>
+
+                    <div id="qrResult" class="text-center mt-5" style="display: none;">
+                        <span class="badge bg-success mb-3 px-3 py-2 rounded-pill">Session Active</span>
+                        <div class="qr-container bg-white p-3 rounded mx-auto">
+                            <div id="qrcode"></div>
+                        </div>
+                        <div class="mt-3 text-secondary small">
+                            Valid for <span id="durationDisplay" class="text-warning fw-bold"></span> minutes
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Attendance Report Section -->
+            <div class="col-lg-7 col-md-12">
+                <div class="glass-card p-4 h-100">
+                    <div class="d-flex justify-content-between align-items-center mb-4 flex-wrap gap-2">
+                        <h3 class="text-light m-0">Live Attendance</h3>
+                        <button class="btn btn-sm btn-outline-light" id="refreshBtn">
+                            <span class="me-1">↻</span> Refresh
+                        </button>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table table-dark table-hover align-middle">
+                            <thead>
+                                <tr class="text-secondary small text-uppercase">
+                                    <th>Time</th>
+                                    <th>Student ID</th>
+                                    <th>Class</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody id="reportsTableBody">
+                                <tr>
+                                    <td colspan="4" class="text-center text-secondary py-4">Loading data...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+
+    <script type="module">
+        import { db, auth, getDocs, collection, query, orderBy, signOut } from '/js/firebase-init.js';
+
+        // Check auth (simplified)
+        const user = JSON.parse(localStorage.getItem('user'));
+        if (!user || user.role !== 'admin') {
+            window.location.href = '/';
+        }
+
+        document.getElementById('logoutBtn').addEventListener('click', () => {
+            signOut(auth).then(() => {
+                localStorage.removeItem('user');
+                window.location.href = '/';
+            });
+        });
+
+        // Generate QR (Client Side)
+        document.getElementById('generateQrForm').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const classId = document.getElementById('classId').value;
+            const durationMins = parseInt(document.getElementById('duration').value);
+
+            const payload = {
+                classId,
+                timestamp: Date.now(),
+                duration: durationMins // Send duration in minutes
+            };
+
+            const qrContainer = document.getElementById('qrcode');
+            qrContainer.innerHTML = ""; // clear previous
+
+            // Using a slightly bigger size for better scanning
+            new QRCode(qrContainer, {
+                text: JSON.stringify(payload),
+                width: 180,
+                height: 180
+            });
+
+            document.getElementById('durationDisplay').textContent = durationMins;
+            document.getElementById('qrResult').classList.remove('fade-in'); // reset animation
+            void document.getElementById('qrResult').offsetWidth; // trigger reflow
+            document.getElementById('qrResult').style.display = 'block';
+            document.getElementById('qrResult').classList.add('fade-in');
+        });
+
+        // Load Reports (Direct Firestore)
+        async function loadReports() {
+            const tbody = document.getElementById('reportsTableBody');
+            tbody.innerHTML = '<tr><td colspan="4" class="text-center py-4">Refreshing...</td></tr>';
+
+            try {
+                // ordering requires index usually, so catch error
+                let q = query(collection(db, "attendance"), orderBy("timestamp", "desc"));
+
+                // Fallback if index missing
+                try {
+                    const snapshot = await getDocs(q);
+                    renderTable(snapshot);
+                } catch (e) {
+                    console.warn("Index missing, falling back to unsorted", e);
+                    const snapshot = await getDocs(collection(db, "attendance"));
+                    renderTable(snapshot);
+                }
+
+            } catch (err) {
+                console.error(err);
+                tbody.innerHTML = `<tr><td colspan="4" class="text-center text-danger">Error: ${err.message}</td></tr>`;
+            }
+        }
+
+        function renderTable(snapshot) {
+            const tbody = document.getElementById('reportsTableBody');
+            tbody.innerHTML = '';
+            if (snapshot.empty) {
+                tbody.innerHTML = '<tr><td colspan="4" class="text-center text-secondary py-4">No attendance records found</td></tr>';
+                return;
+            }
+            snapshot.forEach(doc => {
+                const r = doc.data();
+                const date = new Date(r.timestamp).toLocaleString();
+                tbody.innerHTML += `
+                    <tr>
+                        <td>${date}</td>
+                        <td class="fw-bold text-white">${r.studentId}</td>
+                        <td><span class="badge bg-secondary bg-opacity-25 text-light border border-secondary border-opacity-25">${r.classId}</span></td>
+                        <td><span class="badge bg-success bg-opacity-25 text-success border border-success border-opacity-25">${r.status}</span></td>
+                    </tr>
+                 `;
+            });
+        }
+
+        document.getElementById('refreshBtn').addEventListener('click', loadReports);
+        loadReports();
+    </script>
+</body>
+
+</html>

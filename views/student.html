@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Student Dashboard - Smart Attendance</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="/css/style.css">
+    <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+</head>
+
+<body>
+    <nav class="navbar navbar-expand-lg glass-card px-3">
+        <div class="container-fluid">
+            <span class="navbar-brand nav-brand">Student Portal</span>
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#studentNav">
+                <span class="navbar-toggler-icon"></span>
+            </button>
+            <div class="collapse navbar-collapse justify-content-end" id="studentNav">
+                <ul class="navbar-nav align-items-center">
+                    <li class="nav-item me-3 text-light">
+                        Hello, <span id="studentName" class="fw-bold text-accent"></span>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link text-light me-2" href="/profile">My Profile</a>
+                    </li>
+                    <li class="nav-item">
+                        <button class="btn btn-outline-light btn-sm" id="logoutBtn">Logout</button>
+                    </li>
+                </ul>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container mt-4 fade-in">
+        <div class="row">
+            <!-- Scanner Section -->
+            <div class="col-md-6 mb-4">
+                <div class="glass-card p-4 h-100">
+                    <h3 class="mb-4 text-light">Mark Attendance</h3>
+                    <div id="reader" style="width: 100%; border-radius: 12px; overflow: hidden;"></div>
+                    <div id="scanResult" class="mt-3 text-center"></div>
+                </div>
+            </div>
+
+            <!-- History Section -->
+            <div class="col-md-6 mb-4">
+                <div class="glass-card p-4 h-100">
+                    <div class="d-flex justify-content-between align-items-center mb-4">
+                        <h3 class="text-light">My History</h3>
+                        <button class="btn btn-sm btn-outline-light" id="refreshBtn">Refresh</button>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table table-dark table-hover" style="background: transparent;">
+                            <thead>
+                                <tr>
+                                    <th>Date</th>
+                                    <th>Class</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody id="historyTableBody">
+                                <tr>
+                                    <td colspan="3" class="text-center text-secondary">Loading...</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="/js/scanner.js"></script>
+
+    <script type="module">
+        import { db, auth, addDoc, collection, query, where, getDocs, signOut } from '/js/firebase-init.js';
+
+        // Check auth
+        const user = JSON.parse(localStorage.getItem('user'));
+        if (!user || user.role !== 'student') {
+            window.location.href = '/';
+        }
+        document.getElementById('studentName').innerText = user.name;
+
+        document.getElementById('logoutBtn').addEventListener('click', () => {
+            signOut(auth).then(() => {
+                localStorage.removeItem('user');
+                window.location.href = '/';
+            });
+        });
+
+        // Initialize Scanner
+        function handleScan(decodedText, decodedResult) {
+            if (window.isScanning) {
+                window.isScanning = false;
+                stopScanner();
+                markAttendance(decodedText);
+            }
+        }
+
+        // Start scanner
+        window.isScanning = true;
+        initScanner(handleScan);
+
+        async function markAttendance(qrDataRaw) {
+            const resultDiv = document.getElementById('scanResult');
+            resultDiv.innerHTML = '<div class="spinner-border text-light" role="status"></div> Marking...';
+
+            try {
+                const data = JSON.parse(qrDataRaw);
+                const now = Date.now();
+                const qrTime = data.timestamp;
+
+                const durationMinutes = data.duration || 10; // Default to 10 if not present
+                const durationMs = durationMinutes * 60 * 1000;
+
+                // 1. Time Check (Dynamic Duration)
+                if (now - qrTime > durationMs) {
+                    resultDiv.innerHTML = `<div class="glass-card p-3 border-danger"><h5 class="text-danger mb-1">❌ Expired</h5><p class="mb-0 small text-secondary">This QR code expired ${Math.floor((now - qrTime - durationMs) / 60000)} mins ago.</p></div>`;
+                    setTimeout(() => location.reload(), 4000);
+                    return;
+                }
+
+                // 2. Duplicate Check
+                // Firestore queries need indexes for compound fields, let's do simple check
+                const q = query(
+                    collection(db, "attendance"),
+                    where("studentId", "==", user.studentId),
+                    where("classId", "==", data.classId)
+                );
+
+                const snapshot = await getDocs(q);
+                // Manual Recent Check
+                let exists = false;
+                snapshot.forEach(doc => {
+                    const r = doc.data();
+                    // If marked within last hour for same class
+                    if (new Date(r.timestamp) > new Date(qrTime - 60 * 60 * 1000)) {
+                        exists = true;
+                    }
+                });
+
+                if (exists) {
+                    resultDiv.innerHTML = `<div class="alert alert-warning mt-2">⚠️ Attendance already marked!</div>`;
+                    loadHistory();
+                    return;
+                }
+
+                // 3. Mark Attendance
+                await addDoc(collection(db, "attendance"), {
+                    studentId: user.studentId,
+                    classId: data.classId,
+                    timestamp: new Date().toISOString(),
+                    status: 'Present'
+                });
+
+                resultDiv.innerHTML = `<div class="alert alert-success mt-2">✅ Attendance Marked!</div>`;
+                loadHistory();
+
+            } catch (err) {
+                console.error(err);
+                resultDiv.innerHTML = `<div class="alert alert-danger mt-2">Error: Invalid QR or Network</div>`;
+                setTimeout(() => location.reload(), 3000);
+            }
+        }
+
+        async function loadHistory() {
+            const tbody = document.getElementById('historyTableBody');
+            tbody.innerHTML = '<tr><td colspan="3" class="text-center">Loading...</td></tr>';
+            try {
+                const q = query(collection(db, "attendance"), where("studentId", "==", user.studentId));
+                const snapshot = await getDocs(q);
+
+                tbody.innerHTML = '';
+                if (snapshot.empty) {
+                    tbody.innerHTML = '<tr><td colspan="3" class="text-center">No history found</td></tr>';
+                    return;
+                }
+
+                snapshot.forEach(doc => {
+                    const r = doc.data();
+                    const date = new Date(r.timestamp).toLocaleString();
+                    tbody.innerHTML += `
+                        <tr>
+                            <td>${date}</td>
+                            <td>${r.classId}</td>
+                            <td><span class="badge bg-success">${r.status}</span></td>
+                        </tr>
+                    `;
+                });
+
+            } catch (err) {
+                tbody.innerHTML = `<tr><td colspan="3" class="text-center text-danger">Error loading history</td></tr>`;
+            }
+        }
+
+        document.getElementById('refreshBtn').addEventListener('click', loadHistory);
+        loadHistory();
+    </script>
+</body>
+
+</html>
